@@ -1,0 +1,47 @@
+name: Petfinder Upload
+# Sends the animals listed on wcahs.org to Petfinder (MN184) over Petfinder's
+# FTP import. See scripts/petfinder/upload.py.
+#
+# No schedule: trigger (GitHub auto-disables those, see shelterluv-sync.yml).
+# Runs automatically after the ShelterLuv sync twice a day, or by hand from
+# the Actions tab ("dry_run" builds the file without uploading).
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build the file but do not upload"
+        type: boolean
+        default: false
+  workflow_call: {}
+
+concurrency:
+  group: petfinder-upload
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/petfinder
+      - run: pip install --quiet pillow
+      - name: Build and upload
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          PETFINDER_FTP_HOST: ${{ secrets.PETFINDER_FTP_HOST }}
+          PETFINDER_FTP_USER: ${{ secrets.PETFINDER_FTP_USER }}
+          PETFINDER_FTP_PASSWORD: ${{ secrets.PETFINDER_FTP_PASSWORD }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 scripts/petfinder/upload.py --dry-run --out petfinder-out
+          else
+            python3 scripts/petfinder/upload.py
+          fi
+      - if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: petfinder-dry-run
+          path: petfinder-out
