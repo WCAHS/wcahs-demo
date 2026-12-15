@@ -2,10 +2,12 @@
 """
 Send the website's adoptable animals to Petfinder (shelter MN184).
 
-Petfinder's import is a CSV data file plus photos, dropped on their FTP server:
+Petfinder's import is a CSV data file dropped on their FTP server:
   import/<shelter id>          the data file (no extension), a FULL replacement:
                                any imported listing missing from it is removed
-  import/photos/<id>-N.jpg     photos for animal <id>
+Photos go in the file as web addresses (photo1-6), which Petfinder downloads.
+(Petfinder also documents photo files in import/photos/<id>-N.jpg; the first
+upload on 2026-12-15 tried that and Petfinder ignored them.)
 The column order and quirks are copied from the Petfinder publisher in ASM3
 (~/Projects/asm3-test/src/asm3/publishers/petfinder.py), which follows
 Petfinder's import spec. Breed names come from ASM3's mapping (breeds.json).
@@ -19,7 +21,7 @@ Where the animals come from:
 FTP login: PETFINDER_FTP_HOST (default members.petfinder.com),
            PETFINDER_FTP_USER (the shelter id), PETFINDER_FTP_PASSWORD
 
-  upload.py --dry-run [--out DIR]   build the CSV + photos locally, no FTP
+  upload.py --dry-run [--out DIR]   write the CSV locally, no FTP
   upload.py --check                 log in to FTP and list import/, change nothing
   upload.py                         build and upload
 """
@@ -30,8 +32,7 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://wcahs.org"
 UA = "WCAHS-Petfinder-Export/1.0"
-MAX_PHOTOS = 3          # what ASM3 sends by FTP
-MAX_PHOTO_PX = 1600
+MAX_PHOTOS = 6          # photo1..photo6
 
 COLUMNS = ("ID,Internal,AnimalName,PrimaryBreed,SecondaryBreed,Sex,Size,Age,Desc,Type,Status,"
            "Shots,Altered,NoDogs,NoCats,NoKids,Housetrained,Declawed,specialNeeds,Mix,"
@@ -259,7 +260,7 @@ def row_for(a):
         "Shots": "1", "Altered": altered,
         "NoDogs": no_dogs, "NoCats": no_cats, "NoKids": no_kids, "Housetrained": house,
         "Declawed": declawed, "specialNeeds": special, "Mix": "1" if mix else "",
-        # photo1-6 stay blank: photos go up by FTP as <id>-N.jpg (ASM3's default)
+        **{"photo%d" % (i + 1): u for i, u in enumerate(photo_urls(a))},
         "arrival_date": ymd(a.get("intake_date")), "birth_date": ymd(a.get("dob")),
         "adoption_fee": fee_amt, "display_adoption_fee": fee_show,
     })
@@ -288,43 +289,9 @@ def photo_urls(a):
             u = SITE + u
         if u not in out:
             out.append(u)
+    # JPEGs first: Petfinder is a photo site from 2003, PNGs are the riskier bet
+    out.sort(key=lambda u: not re.search(r"\.jpe?g($|\?)", u, re.I))
     return out[:MAX_PHOTOS]
-
-
-def to_jpeg(data):
-    try:
-        from PIL import Image
-    except ImportError:
-        return data if data[:3] == b"\xff\xd8\xff" else None
-    img = Image.open(io.BytesIO(data))
-    try:
-        from PIL import ImageOps
-        img = ImageOps.exif_transpose(img)
-    except Exception:
-        pass
-    img = img.convert("RGB")
-    img.thumbnail((MAX_PHOTO_PX, MAX_PHOTO_PX))
-    out = io.BytesIO()
-    img.save(out, "JPEG", quality=85)
-    return out.getvalue()
-
-
-def photos_for(a):
-    """-> list of (filename, jpeg bytes)"""
-    files = []
-    for u in photo_urls(a):
-        try:
-            jpg = to_jpeg(http_get(u))
-        except Exception as e:
-            warn("%s: photo %s failed: %s" % (a.get("name"), u, e))
-            continue
-        if not jpg:
-            warn("%s: photo %s is not a JPEG and Pillow is missing, skipped" % (a.get("name"), u))
-            continue
-        files.append(("%s-%d.jpg" % (a["id"], len(files) + 1), jpg))
-    if not files:
-        warn("%s: no photos sent" % a.get("name"))
-    return files
 
 
 # ---------- FTP ----------
@@ -360,31 +327,19 @@ def check():
     ftp.quit()
 
 
-def upload(animals, data_csv, photos):
+def upload(animals, data_csv):
     ftp, shelter_id = ftp_login()
     ensure_dir(ftp, "import")
-    ensure_dir(ftp, "photos")
+    # Clear out photo files left by the first (file-based) upload attempt.
     try:
-        existing = ftp.nlst()
-    except ftplib.error_perm:
-        existing = []
-    # Replace every photo each run (ASM3 does the same per animal), which also
-    # clears out photos of animals no longer listed.
-    for name in existing:
-        base = name.rsplit("/", 1)[-1]
-        if base.lower().endswith(".jpg"):
-            try:
+        ftp.cwd("photos")
+        for name in ftp.nlst():
+            base = name.rsplit("/", 1)[-1]
+            if base.lower().endswith(".jpg"):
                 ftp.delete(base)
-            except ftplib.error_perm as e:
-                warn("could not delete old photo %s: %s" % (base, e))
-    n = 0
-    for files in photos.values():
-        for name, data in files:
-            ftp.storbinary("STOR " + name, io.BytesIO(data))
-            n += 1
-    print("Uploaded %d photos" % n)
-    ftp.cwd("..")
-    # The data file goes last, once its photos are in place.
+        ftp.cwd("..")
+    except ftplib.error_perm:
+        pass
     ftp.storbinary("STOR " + shelter_id, io.BytesIO(data_csv.encode("utf-8")))
     print("Uploaded data file import/%s (%d animals)" % (shelter_id, len(animals)))
     ftp.quit()
@@ -403,22 +358,20 @@ def main():
     animals = load_animals()
     print("%d animals listed on the website" % len(animals))
     data_csv = build_csv(animals)
-    photos = {a["id"]: photos_for(a) for a in animals}
 
     if args.dry_run:
-        os.makedirs(os.path.join(args.out, "photos"), exist_ok=True)
+        os.makedirs(args.out, exist_ok=True)
         with open(os.path.join(args.out, os.environ.get("PETFINDER_FTP_USER") or "MN184"), "w") as f:
             f.write(data_csv)
-        for files in photos.values():
-            for name, data in files:
-                with open(os.path.join(args.out, "photos", name), "wb") as f:
-                    f.write(data)
         print("Dry run: wrote %s" % os.path.abspath(args.out))
     else:
-        upload(animals, data_csv, photos)
+        upload(animals, data_csv)
 
     for a in animals:
-        print("  %s (%s, %s) %d photo(s)" % (a.get("name"), a.get("type"), a.get("breed"), len(photos[a["id"]])))
+        n = len(photo_urls(a))
+        if not n:
+            warn("%s: no photos" % a.get("name"))
+        print("  %s (%s, %s) %d photo(s)" % (a.get("name"), a.get("type"), a.get("breed"), n))
     if warnings:
         print("%d warning(s), see above" % len(warnings))
 
