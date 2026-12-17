@@ -224,15 +224,15 @@ def slugify(name):
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "pet"
 
 
-def description(a):
+def description(a, site_name="Petfinder", line_break="&#10;"):
     text = str(a.get("description") or "").strip()
     url = "%s/pets/%s-%s" % (SITE, slugify(a.get("name")), a["id"])
-    text += ("\n\n" if text else "") + ("To adopt, please apply on our website (the Petfinder inquiry "
-                                        "form is not an application): " + url)
+    text += ("\n\n" if text else "") + ("To adopt, please apply on our website (the %s inquiry "
+                                        "form is not an application): %s" % (site_name, url))
     for k, v in SMART.items():
         text = text.replace(k, v)
-    # Petfinder wants line breaks as the HTML entity (as ASM3 sends them)
-    return re.sub(r"\r\n|\r|\n", "&#10;", text)
+    # Petfinder wants line breaks as the HTML entity, Adopt-a-Pet as <br> (as ASM3 sends them)
+    return re.sub(r"\r\n|\r|\n", line_break, text)
 
 
 def fee(a):

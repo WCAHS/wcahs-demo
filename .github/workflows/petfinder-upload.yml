@@ -1,6 +1,6 @@
 name: Petfinder Upload
-# Sends the animals listed on wcahs.org to Petfinder (MN184) over Petfinder's
-# FTP import. See scripts/petfinder/upload.py.
+# Sends the animals listed on wcahs.org to Petfinder (MN184) and Adopt-a-Pet
+# over their FTP imports. See scripts/petfinder/upload.py and adoptapet.py.
 #
 # No schedule: trigger (GitHub auto-disables those, see shelterluv-sync.yml).
 # Runs automatically after the ShelterLuv sync twice a day, or by hand from
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts/petfinder
-      - name: Build and upload
+      - name: Petfinder
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -39,7 +39,25 @@ jobs:
           else
             python3 scripts/petfinder/upload.py
           fi
-      - if: ${{ inputs.dry_run }}
+      - name: Install Pillow (Adopt-a-Pet needs JPEG photos)
+        if: ${{ !cancelled() }}
+        run: pip install --quiet pillow
+      - name: Adopt-a-Pet
+        if: ${{ !cancelled() }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          ADOPTAPET_FTP_HOST: ${{ secrets.ADOPTAPET_FTP_HOST }}
+          ADOPTAPET_FTP_USER: ${{ secrets.ADOPTAPET_FTP_USER }}
+          ADOPTAPET_FTP_PASSWORD: ${{ secrets.ADOPTAPET_FTP_PASSWORD }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 scripts/petfinder/adoptapet.py --dry-run --out petfinder-out/adoptapet
+          else
+            python3 scripts/petfinder/adoptapet.py
+          fi
+      - if: ${{ inputs.dry_run && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: petfinder-dry-run
